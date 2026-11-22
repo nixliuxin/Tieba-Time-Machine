@@ -162,6 +162,51 @@ def _is_collection(dir_path: str) -> bool:
     return sub_forum_count >= 1
 
 
+_scan_signature = None  # what the source folders looked like at the last scan
+
+
+def _sources_signature() -> tuple:
+    """Cheap fingerprint of the source folders: archive folder names and master.db mtimes.
+
+    Covers both layouts discover_forums() understands (source/forum and
+    source/collection/forum). Only directory listings and stat calls, no database access.
+    """
+    sig = []
+    for source_dir in _sources:
+        try:
+            entries = sorted((e for e in os.scandir(source_dir) if e.is_dir() and not e.name.startswith("_")),
+                             key=lambda e: e.name)
+        except OSError:
+            sig.append((source_dir, None))
+            continue
+        for entry in entries:
+            try:
+                sig.append((source_dir, entry.name, os.stat(os.path.join(entry.path, "master.db")).st_mtime_ns))
+                continue
+            except OSError:
+                pass
+            try:
+                nested = sorted(
+                    (sub.name, os.stat(os.path.join(sub.path, "master.db")).st_mtime_ns)
+                    for sub in os.scandir(entry.path)
+                    if sub.is_dir() and os.path.exists(os.path.join(sub.path, "master.db"))
+                )
+            except OSError:
+                nested = []
+            sig.append((source_dir, entry.name, tuple(nested)))
+    return tuple(sig)
+
+
+def refresh_forums_if_changed():
+    """Rescan when archives were added, removed or rewritten on disk since the last scan.
+
+    Lets the library pick up an archive folder that was copied in, moved away or
+    deleted while the reader is running, without a restart.
+    """
+    if _sources_signature() != _scan_signature:
+        discover_forums()
+
+
 def discover_forums():
     """Scan all source directories for subdirectories containing master.db.
 
@@ -170,9 +215,10 @@ def discover_forums():
     - Collection: source_dir/collection_name/forum_a/master.db
                                              /forum_b/master.db
     """
-    global _forums, _collections
+    global _forums, _collections, _scan_signature
     _forums = {}
     _collections = {}
+    _scan_signature = _sources_signature()
 
     for source_dir in _sources:
         if not os.path.isdir(source_dir):
@@ -356,6 +402,7 @@ def _archive_size(forum_dir: str) -> int:
 
 @app.get("/api/forums")
 def list_forums():
+    refresh_forums_if_changed()
     results = []
     for forum_key, info in _forums.items():
         try:
@@ -413,6 +460,7 @@ def list_collections():
 
 @app.get("/api/stats")
 def get_stats():
+    refresh_forums_if_changed()
     total_threads = 0
     total_posts = 0
     total_users = 0
