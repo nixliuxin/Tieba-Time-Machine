@@ -153,6 +153,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS post_fts USING fts5(
 );
 
 -- 合并进度跟踪
+-- Reply count / last reply time from the forum's thread list when each thread was
+-- last downloaded. An update compares a fresh thread list against this to find
+-- archived threads that got new replies.
+CREATE TABLE IF NOT EXISTS thread_list (
+    tid         INTEGER PRIMARY KEY,
+    reply_num   INTEGER DEFAULT 0,
+    last_time   INTEGER DEFAULT 0,
+    seen_at     INTEGER DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS merge_progress (
     tid         INTEGER PRIMARY KEY,
     forum_name  TEXT NOT NULL,

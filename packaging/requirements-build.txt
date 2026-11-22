@@ -1,0 +1,9 @@
+# Build-time and desktop-app dependencies (on top of ../requirements.txt).
+# Install into a repo-local venv:  python -m venv .venv
+#   .venv\Scripts\python -m pip install -r requirements.txt -r packaging\requirements-build.txt
+fastapi>=0.111
+uvicorn>=0.30
+pywebview>=5.0
+send2trash>=1.8
+pillow>=10
+pyinstaller>=6.10

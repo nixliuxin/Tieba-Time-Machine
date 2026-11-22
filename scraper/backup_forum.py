@@ -7,7 +7,8 @@ Usage:
 Examples:
   python -u backup_forum.py my-forum ./output/my-forum
 
-BDUSS is read from tieba_auth.json.
+BDUSS is read from tieba_auth.json next to this script, or from the file named
+by the TIEBA_AUTH_FILE environment variable.
 On first run, all thread IDs are collected via API pagination and saved to _all_tids.json.
 Subsequent runs detect _all_tids.json and resume from the last checkpoint.
 """
@@ -31,6 +32,7 @@ from backup_lib import (
     batch_download,
     read_bduss,
     verify_bduss,
+    write_json_atomic,
     log,
 )
 
@@ -54,8 +56,7 @@ def save_meta(output_dir: str, forum_name: str):
     existing.setdefault("forum", forum_name)
     existing.setdefault("type", "forum")
     existing.setdefault("created_at", time.strftime("%Y-%m-%d %H:%M:%S"))
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(existing, f, ensure_ascii=False, indent=2)
+    write_json_atomic(path, existing, ensure_ascii=False, indent=2)
 
 
 def load_tids(output_dir: str) -> list[int] | None:
@@ -121,6 +122,7 @@ async def collect_forum_tids(bduss: str, forum_name: str) -> list[dict]:
 
         empty_streak = 0
         pn = max_page
+        last_report = time.time()
         while pn >= 1:
             threads = await _fetch_page(client, forum_name, pn)
 
@@ -142,6 +144,7 @@ async def collect_forum_tids(bduss: str, forum_name: str) -> list[dict]:
                         "author_id": t.author_id,
                         "reply_num": t.reply_num,
                         "create_time": int(t.create_time) if hasattr(t, 'create_time') else 0,
+                        "last_time": int(getattr(t, "last_time", 0) or 0),
                     })
                     new_count += 1
 
@@ -150,8 +153,11 @@ async def collect_forum_tids(bduss: str, forum_name: str) -> list[dict]:
             else:
                 empty_streak = 0
 
-            if pn % 50 == 0 or pn == max_page:
+            # Every 50 pages, plus at least every 10 seconds so small forums and
+            # slow pages still show movement.
+            if pn % 50 == 0 or pn == max_page or time.time() - last_report >= 10:
                 log(f"  Page {pn}/{max_page}, collected {len(all_items)} threads so far ...")
+                last_report = time.time()
 
             pn -= 1
 
@@ -160,7 +166,7 @@ async def collect_forum_tids(bduss: str, forum_name: str) -> list[dict]:
     return all_items
 
 
-async def main_async(forum_name: str, output_dir: str, concurrency: int = 10):
+async def main_async(forum_name: str, output_dir: str, concurrency: int = 10, collect_only: bool = False):
     os.makedirs(output_dir, exist_ok=True)
     setup_logging(output_dir, prefix="forum")
 
@@ -187,11 +193,14 @@ async def main_async(forum_name: str, output_dir: str, concurrency: int = 10):
         tids = [item["tid"] for item in items]
 
         cache_file = os.path.join(output_dir, "_all_tids.json")
-        with open(cache_file, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
+        write_json_atomic(cache_file, items, ensure_ascii=False, indent=2)
         log(f"[OK] Thread list saved ({len(tids)} threads)")
 
     save_meta(output_dir, forum_name)
+
+    if collect_only:
+        log(f"[OK] Thread list ready ({len(tids)} threads), stopping before download (--collect-only)")
+        return
 
     log(f"[OK] {len(tids)} threads to process")
 
@@ -212,10 +221,12 @@ def main():
     parser.add_argument("forum", help="Forum name (without the trailing '吧')")
     parser.add_argument("output_dir", nargs="?", default=None, help="Output directory (default: Ba_<forum>_<YYMMDD>)")
     parser.add_argument("--concurrency", type=int, default=10, help="Max concurrency (default 10, adaptive throttling)")
+    parser.add_argument("--collect-only", action="store_true",
+                        help="Only collect the thread list into _all_tids.json, do not download threads")
     args = parser.parse_args()
 
     output_dir = args.output_dir or _default_output_dir(args.forum)
-    asyncio.run(main_async(args.forum, output_dir, args.concurrency))
+    asyncio.run(main_async(args.forum, output_dir, args.concurrency, args.collect_only))
 
 
 if __name__ == "__main__":

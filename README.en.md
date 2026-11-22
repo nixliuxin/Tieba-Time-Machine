@@ -28,6 +28,22 @@
 
 ---
 
+## Download and Run
+
+No Python, no commands (Windows only for now):
+
+1. Download `贴吧时光机-<version>-windows-x64.zip` from [Releases](https://github.com/nixliuxin/Tieba-Time-Machine/releases)
+2. Unzip it anywhere and double-click `贴吧时光机.exe`
+3. On first start, log in to your Baidu account, or paste your BDUSS as the page explains. The login stays on this computer
+4. Click 新建 (New), type the forum name (without 吧), and click 开始归档 (Start)
+5. When it finishes, click 查看 (View) in 我的存档 (My archives) to read it
+
+Archives go to `Documents\贴吧时光机` by default; change it in settings. The whole folder can be moved or copied to another computer: point settings at the new place and the archives and unfinished jobs come back.
+
+The window needs Microsoft Edge WebView2 (built into Windows 10/11 in most cases); without it the app opens in your default browser. The app is not code-signed, so Windows may show "Windows protected your PC" on first run: click "More info" → "Run anyway".
+
+---
+
 ## Features
 
 - **Full archive** — Bulk download by forum or user, with resume support and auto rate-limiting
@@ -45,7 +61,9 @@
 
 ---
 
-## Quick Start
+## For Developers: Command Line
+
+Source checkout and command-line use, for changing the code or batch work.
 
 ```bash
 git clone https://github.com/nixliuxin/Tieba-Time-Machine.git
@@ -62,11 +80,19 @@ cd frontend && pnpm install && cd ..
 
 ### 1. Scrape a forum
 
+Before the first scrape, put your own Baidu login credential (BDUSS) in `scraper/tieba_auth.json`. The scraper does not prompt for it and exits if the file is missing:
+
+```json
+{ "BDUSS": "your BDUSS" }
+```
+
+To find it: sign in to Baidu in a browser, press F12, and copy the value of `BDUSS` under Application → Cookies. The file is gitignored; do not share it.
+
 ```bash
 tieba scrape 魔兽世界 -o ./data/魔兽世界
 ```
 
-First run prompts for BDUSS (Baidu login credential). Supports resume — interrupt anytime, continue next run.
+The forum name goes without the trailing 吧. Supports resume — interrupt anytime, continue next run.
 
 ### 2. Process archives
 
@@ -74,14 +100,29 @@ First run prompts for BDUSS (Baidu login credential). Supports resume — interr
 tieba pipeline -s ./data -o ./archives
 ```
 
-Automatically: merge database → pack media → generate PAR2.
+Automatically: merge the database and pack media → generate PAR2. Raw scraped files are deleted after a successful merge; add `--keep-raw` to keep them. Without par2cmdline-turbo the last step tells you how to install it, or add `--skip-par2`.
 
 ### 3. Start the reader
 
+Build the interface once (needs Node.js and pnpm); after that one terminal is enough:
+
 ```bash
+cd frontend && pnpm install && pnpm build && cd ..
 tieba serve ./archives
-# Open http://localhost:8900
 ```
+
+Then open http://localhost:8900 . When working on the frontend, run `cd frontend && pnpm dev` in a second terminal and open http://localhost:5173 .
+
+### 4. Desktop app (optional)
+
+```bash
+pip install -e ".[gui]"
+tieba gui
+```
+
+The same program as the download: login, archiving and reading in one window. The login is stored in `%APPDATA%\贴吧时光机`, not in the repo. To package the Windows app: `.venv\Scripts\python packaging\build_windows.py` (steps at the top of the script); output goes to `dist\windows\`.
+
+To archive one user's threads instead of a forum: `tieba scrape-user <user ID, portrait or username> -o ./data/user`.
 
 ---
 
@@ -90,12 +131,14 @@ tieba serve ./archives
 Each archived forum produces a self-contained directory:
 
 ```
-archives/<forum_name>/
+archives/Ba_<forum>_<YYMMDD>/
 ├── master.db          SQLite database (posts/users/FTS5 full-text index)
-├── media.tar          Media bundle (uncompressed, random-access via index)
-├── media_index.json   Offset index for files inside tar
-└── media.tar.par2     PAR2 parity files
+├── data.tar           Images, videos, voice clips, avatars (uncompressed, random-access via index)
+├── data_index.json    Offset index for files inside tar
+└── data.tar.par2      PAR2 parity files (plus data.tar.vol*.par2)
 ```
+
+User archives are named `User_<user>_<YYMMDD>`.
 
 ---
 

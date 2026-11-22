@@ -26,13 +26,16 @@ backend (`server/`), and a React single-page viewer (`frontend/`).
 | `scraper/backup_user.py` | Batch user scraper — collects a user's threads then downloads |
 | `scraper/backup_lib.py` | Shared batch infrastructure (concurrency, logging, locking) |
 | `tools/merge_archive.py` | Merge per-thread content.db + JSON into unified master.db |
-| `tools/pack_media.py` | Pack media files into uncompressed tar with index |
+| `tools/pack_media.py` | Standalone media packer (`merge_archive.py` already packs `data.tar` in the same pass) |
 | `tools/par2_protect.py` | Generate PAR2 parity files for tar archives |
 | `tools/run_all.py` | Orchestrate merge → pack → par2 in sequence |
 | `tools/schema.sql` | SQLite schema for master.db (includes FTS5) |
 | `server/main.py` | FastAPI backend serving master.db + media from tar |
 | `frontend/` | React + Vite + TanStack Router/Query offline SPA |
 | `tieba_time_machine/cli.py` | Unified CLI entry point (`tieba` command) |
+| `tieba_time_machine/gui.py`, `app_api.py`, `jobs.py` | Desktop app (`tieba gui`): native window, /api/app endpoints, background archive jobs |
+| `tieba_time_machine/stages.py` | How stage scripts are launched (`python script.py`, or `<app>.exe _stage <name>` when frozen) |
+| `packaging/` | PyInstaller spec, icon script and Windows build script; output goes to gitignored `dist/windows/` |
 | `docs/` | Technical documentation |
 
 ## Hard rules
@@ -53,7 +56,7 @@ backend (`server/`), and a React single-page viewer (`frontend/`).
    variables or CLI arguments for data directories. Paths like
    `L:\DATA` or `D:\archives` must never appear in source.
 6. **Per-forum isolation.** Each forum produces its own independent
-   archive (master.db + media.tar + par2). The reader loads one or
+   archive (master.db + data.tar + data_index.json + par2). The reader loads one or
    more forums dynamically.
 7. **No personal information in published content.** Release notes, docs,
    commit messages, CLI help examples, and comments must not include real
@@ -66,12 +69,20 @@ backend (`server/`), and a React single-page viewer (`frontend/`).
 ```
 Scrape (backup_forum.py)
     → per-thread folders with content.db + JSON + media
-        → merge_archive.py → master.db (per forum)
-            → pack_media.py → media.tar + media_index.json
-                → par2_protect.py → *.par2
+        → merge_archive.py → master.db + data.tar + data_index.json (per forum, one pass)
+            → par2_protect.py → *.par2
                     → server/main.py serves via REST API
                         → frontend/ renders in browser
 ```
+
+## Post contents format
+
+`post.contents` is a JSON array of the scraper's fragment dataclasses
+(`scraper/src/pojo/content_frag.py`, `ContentFragType`: 1 text, 2 emoji,
+3 image, 4 at, 5 link, 6 tiebaplus, 7 video, 8 voice, -1 scrape error).
+The frontend renderer (`frontend/src/components/tieba/content-renderer.tsx`)
+and the server's search snippets (`server/main.py`) read these numbers and
+field names directly; change all three together.
 
 ## Error handling conventions
 

@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--output", required=True, help="Output directory for consolidated archives")
     parser.add_argument("--skip-media", action="store_true", help="Skip media packing step")
     parser.add_argument("--skip-par2", action="store_true", help="Skip PAR2 generation step")
+    parser.add_argument("--keep-raw", action="store_true", help="Keep the raw scraped data after a successful merge")
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
@@ -45,7 +46,7 @@ def main():
     if not run_step(
         "Step 1/3: Merge databases and metadata -> per-forum master.db",
         "merge_archive.py",
-        ["--source", args.source, "--output", args.output],
+        ["--source", args.source, "--output", args.output] + (["--keep-raw"] if args.keep_raw else []),
     ):
         sys.exit(1)
 
@@ -82,11 +83,9 @@ def main():
                     size_mb = os.path.getsize(full) / 1024 / 1024
                     print(f"    {f}  ({size_mb:.1f} MB)")
 
-    server_dir = os.path.join(TOOLS_DIR, "..", "server")
-    print(f"\nTo start the reader:")
-    print(f"  cd {server_dir}")
-    print(f"  set TIEBA_DATA_DIR={args.output}")
-    print(f"  uvicorn main:app --port 8900")
+    print("\nTo start the reader:")
+    print(f"  tieba serve {args.output}")
+    print("  then open http://localhost:8900  (build the frontend once first: cd frontend && pnpm install && pnpm build)")
 
 
 if __name__ == "__main__":

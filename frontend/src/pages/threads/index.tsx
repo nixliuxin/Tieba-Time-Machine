@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useSearch, useNavigate } from '@tanstack/react-router'
-import { useState, useMemo } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import { getThread, getForums, encodeForumKey } from '@/lib/api'
 import type { Post } from '@/lib/api'
 import { PostCard } from '@/components/tieba/post-card'
 import { ThreadSidebar } from '@/components/tieba/sidebar'
 import { TiebaPostLink } from '@/components/tieba/external-link'
+import { useHomeLabel } from '@/components/tieba/app-shell'
 
 const PAGE_SIZE = 30
 
@@ -13,15 +14,16 @@ type SortMode = 'asc' | 'desc' | 'agree' | 'reply'
 type FilterMode = 'all' | 'author' | 'author_reply'
 
 export default function ThreadPage() {
+  const homeLabel = useHomeLabel()
   const { tid } = useParams({ strict: false }) as { tid: string }
-  const searchParams = useSearch({ strict: false }) as { page?: string }
+  const searchParams = useSearch({ strict: false }) as { page?: string; floor?: number }
   const navigate = useNavigate()
   const tidNum = Number(tid)
 
   const [sort, setSort] = useState<SortMode>('asc')
   const [filter, setFilter] = useState<FilterMode>('all')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true)
-  const page = Number(searchParams.page) || 1
+  const targetFloor = Number(searchParams.floor) || 0
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['thread', tidNum],
@@ -39,8 +41,8 @@ export default function ThreadPage() {
     return forums.find((f) => f.forum_name === data.thread.forum_name)
   }, [data, forums]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const { sortedPosts, totalPages } = useMemo(() => {
-    if (!data) return { sortedPosts: [], totalPages: 0 }
+  const { sortedPosts, totalPages, page } = useMemo(() => {
+    if (!data) return { sortedPosts: [], totalPages: 0, page: 1 }
 
     let posts = [...data.posts]
 
@@ -66,9 +68,21 @@ export default function ThreadPage() {
     }
 
     const total = Math.ceil(posts.length / PAGE_SIZE)
+    // Coming from a search hit: open the page that holds the target floor.
+    let page = Number(searchParams.page) || 1
+    if (targetFloor) {
+      let idx = posts.findIndex((p) => p.floor === targetFloor)
+      if (idx < 0 && sort === 'asc') idx = posts.findIndex((p) => p.floor >= targetFloor)
+      if (idx >= 0) page = Math.floor(idx / PAGE_SIZE) + 1
+    }
     const start = (page - 1) * PAGE_SIZE
-    return { sortedPosts: posts.slice(start, start + PAGE_SIZE), totalPages: total }
-  }, [data, sort, filter, page])
+    return { sortedPosts: posts.slice(start, start + PAGE_SIZE), totalPages: total, page }
+  }, [data, sort, filter, searchParams.page, targetFloor])
+
+  useEffect(() => {
+    if (!targetFloor || sortedPosts.length === 0) return
+    document.getElementById(`floor-${targetFloor}`)?.scrollIntoView({ block: 'start' })
+  }, [targetFloor, sortedPosts])
 
   const subPostsByParent = useMemo(() => {
     if (!data) return {}
@@ -112,7 +126,7 @@ export default function ThreadPage() {
           {/* Top row: breadcrumb + external link */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-[6px] text-[12px]">
-              <Link to="/" className="text-[#4096ff] hover:underline">首页</Link>
+              <Link to="/" className="text-[#4096ff] hover:underline">{homeLabel}</Link>
               <span className="text-[#ddd]">›</span>
               <Link
                 to="/forums/$forumKey"
@@ -165,15 +179,16 @@ export default function ThreadPage() {
         {/* Posts list */}
         <div className="mx-auto max-w-[900px]">
           {sortedPosts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              users={users}
-              subPosts={subPostsByParent[post.id]}
-              forumName={forum_dir || thread.forum_name}
-              mediaFiles={media_files}
-              tid={tidNum}
-            />
+            <div key={post.id} id={`floor-${post.floor}`} className="scroll-mt-[16px]">
+              <PostCard
+                post={post}
+                users={users}
+                subPosts={subPostsByParent[post.id]}
+                forumName={forum_dir || thread.forum_name}
+                mediaFiles={media_files}
+                tid={tidNum}
+              />
+            </div>
           ))}
         </div>
 

@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearch } from '@tanstack/react-router'
 import { getThreads } from '@/lib/api'
+import { useHomeLabel } from '@/components/tieba/app-shell'
 
 export default function SearchPage() {
   const searchParams = useSearch({ strict: false }) as { q?: string; page?: string }
+  const homeLabel = useHomeLabel()
   const q = searchParams.q || ''
   const page = Number(searchParams.page) || 1
 
@@ -21,7 +23,7 @@ export default function SearchPage() {
       <div className="border-b border-[#e8e8e8] bg-white px-[20px] py-[12px]">
         <div className="mx-auto flex max-w-[900px] items-center gap-[16px]">
           <Link to="/" className="text-[13px] text-[#9499A0] hover:text-[#4096ff]">
-            ← 首页
+            {homeLabel === '我的存档' ? '← 返回我的存档' : '← 首页'}
           </Link>
           <form className="flex-1" action="/search">
             <input
@@ -54,9 +56,10 @@ export default function SearchPage() {
           <div className="space-y-[8px]">
             {data.items.map((item) => (
               <Link
-                key={item.tid}
+                key={`${item.forum_key ?? ''}-${item.post_id ?? item.tid}`}
                 to="/threads/$tid"
                 params={{ tid: String(item.tid) }}
+                search={{ page: 1, floor: item.floor || undefined }}
                 className="block rounded-[4px] bg-white p-[16px] shadow-sm hover:shadow-md"
               >
                 <h3 className="text-[15px] font-medium text-[#18191C]">
@@ -70,7 +73,8 @@ export default function SearchPage() {
                 )}
                 <div className="mt-[8px] flex gap-[16px] text-[12px] text-[#9499A0]">
                   <span>{item.forum_name}吧</span>
-                  <span>{formatTime(item.create_time)}</span>
+                  {item.floor ? <span>{item.floor}楼</span> : null}
+                  <span>{formatTime(item.post_time || item.create_time)}</span>
                   <span>回复 {item.reply_num}</span>
                 </div>
               </Link>

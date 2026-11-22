@@ -1,16 +1,63 @@
+import { useState } from 'react'
 import { getMediaUrl } from '@/lib/api'
+
+/**
+ * Content fragment types as written by the scraper
+ * (scraper/src/pojo/content_frag.py, ContentFragType: IntEnum starting at 1).
+ * `post.contents` is a JSON array of these dataclasses serialized by orjson.
+ */
+const FragType = {
+  TEXT: 1,
+  EMOJI: 2,
+  IMAGE: 3,
+  AT: 4,
+  LINK: 5,
+  TIEBAPLUS: 6,
+  VIDEO: 7,
+  VOICE: 8,
+  SCRAPE_ERROR: -1,
+} as const
 
 interface ContentFrag {
   type: number
+  // TEXT / AT / LINK / TIEBAPLUS
   text?: string
-  src?: string
-  filename?: string
+  // EMOJI
+  id?: string
   desc?: string
-  link?: string
+  // IMAGE / VIDEO / VOICE
+  filename?: string
+  tb_origin_src?: string
+  show_width?: number
+  show_height?: number
+  // AT
+  user_id?: number
+  // LINK
+  title?: string
+  raw_url?: string
+  // TIEBAPLUS
+  url?: string
+  // VIDEO
+  cover_filename?: string
+  tb_origin_cover_src?: string
   width?: number
   height?: number
+  // VIDEO / VOICE
   duration?: number
-  c?: string
+  // SCRAPE_ERROR
+  error_frag_type?: number
+  error_frag_name?: string
+}
+
+const ERROR_LABELS: Record<string, string> = {
+  text: '文字',
+  emoji: '表情',
+  image: '图片',
+  at: '@',
+  link: '链接',
+  tiebaplus: '推广',
+  video: '视频',
+  voice: '语音',
 }
 
 export function ContentRenderer({
@@ -42,6 +89,50 @@ export function ContentRenderer({
   )
 }
 
+/** Archived copy of a downloaded file, if the scraper saved one for this thread. */
+function archivedUrl(forumName: string, mediaFiles: string[], filename?: string): string | undefined {
+  if (!filename) return undefined
+  const path = mediaFiles.find((f) => f.endsWith(`/${filename}`)) ?? mediaFiles.find((f) => f.includes(filename))
+  return path ? getMediaUrl(forumName, path) : undefined
+}
+
+/**
+ * Tieba's built-in emoticons are not archived; they load from Tieba's static host
+ * and fall back to the text label (e.g. "[滑稽]") when offline.
+ */
+function Emoji({ id, desc }: { id?: string; desc?: string }) {
+  const [failed, setFailed] = useState(false)
+  const label = desc || id || ''
+  if (id && /^image_emoticon\d*$/.test(id) && !failed) {
+    return (
+      <img
+        src={`https://tb2.bdstatic.com/tb/editor/images/client/${id}.png`}
+        alt={`[${label}]`}
+        title={label}
+        className="inline-block h-auto w-auto align-middle"
+        style={{ maxHeight: '30px', maxWidth: '30px' }}
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  return <span title={id}>[{label}]</span>
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function formatDuration(seconds?: number): string {
+  if (!seconds) return ''
+  const m = Math.floor(seconds / 60)
+  const s = Math.round(seconds % 60)
+  return m ? `${m}′${String(s).padStart(2, '0')}″` : `${s}″`
+}
+
 function FragRenderer({
   frag,
   forumName,
@@ -52,145 +143,99 @@ function FragRenderer({
   mediaFiles: string[]
 }) {
   switch (frag.type) {
-    // text / line break
-    case 0:
-    case 1:
+    case FragType.TEXT:
       if (frag.text === '\n') return <br />
       return <span>{frag.text}</span>
 
-    // image
-    case 2: {
-      if (frag.filename) {
-        const mediaPath = mediaFiles.find((f) => f.includes(frag.filename!))
-        if (mediaPath) {
-          return (
-            <img
-              src={getMediaUrl(forumName, mediaPath)}
-              alt=""
-              className="my-[6px] block max-w-full"
-              style={{
-                maxHeight: '500px',
-                width: frag.width ? `${Math.min(frag.width, 580)}px` : undefined,
-              }}
-              loading="lazy"
-            />
-          )
-        }
-      }
-      if (frag.src) {
-        return (
-          <img
-            src={frag.src}
-            alt=""
-            className="my-[6px] block max-w-full"
-            style={{ maxHeight: '500px' }}
-            loading="lazy"
-          />
-        )
-      }
-      return null
+    case FragType.EMOJI:
+      return <Emoji id={frag.id} desc={frag.desc} />
+
+    case FragType.IMAGE: {
+      const src = archivedUrl(forumName, mediaFiles, frag.filename) ?? frag.tb_origin_src
+      if (!src) return null
+      return (
+        <img
+          src={src}
+          alt=""
+          className="my-[6px] block max-w-full"
+          style={{
+            maxHeight: '500px',
+            width: frag.show_width ? `${Math.min(frag.show_width, 580)}px` : undefined,
+          }}
+          loading="lazy"
+        />
+      )
     }
 
-    // @mention
-    case 3:
+    case FragType.AT: {
+      const name = (frag.text || '').replace(/^@/, '')
       return (
         <a
-          href={`https://tieba.baidu.com/home/main?un=${encodeURIComponent(frag.text || '')}`}
+          href={`https://tieba.baidu.com/home/main?un=${encodeURIComponent(name)}`}
           target="_blank"
           rel="noreferrer"
           className="text-[#4096ff] hover:underline"
         >
-          @{frag.text}
+          @{name}
         </a>
       )
-
-    // link
-    case 4:
-      return (
-        <a
-          href={frag.link || frag.src}
-          className="text-[#4096ff] hover:underline"
-          target="_blank"
-          rel="noreferrer"
-        >
-          {frag.text || frag.src || '链接'}
-        </a>
-      )
-
-    // video
-    case 5:
-      if (frag.src) {
-        return (
-          <video
-            src={frag.src}
-            controls
-            className="my-[6px] block max-w-full rounded-[4px]"
-            style={{ maxHeight: '400px', objectFit: 'contain' }}
-          />
-        )
-      }
-      return frag.text ? <span className="text-[#888]">[视频: {frag.text}]</span> : null
-
-    // voice/audio
-    case 6:
-      if (frag.src) {
-        return (
-          <div className="my-[4px] inline-flex h-[30px] items-center gap-[4px] rounded-[16px] bg-[#4096ff] px-[12px] text-[12px] text-white">
-            <span>🎵</span>
-            <span>{frag.duration ? `${frag.duration}"` : '语音'}</span>
-          </div>
-        )
-      }
-      return <span className="text-[#888]">[语音]</span>
-
-    // emoji / emoticon
-    case 10: {
-      if (frag.src) {
-        return (
-          <img
-            src={frag.src}
-            alt={frag.desc || frag.text || ''}
-            title={frag.desc || frag.text || ''}
-            className="inline-block h-auto w-auto align-middle"
-            style={{ maxHeight: '30px', maxWidth: '30px' }}
-          />
-        )
-      }
-      if (frag.c) {
-        const emojiUrl = `https://tb2.bdstatic.com/tb/editor/images/client/${frag.c}.png`
-        return (
-          <img
-            src={emojiUrl}
-            alt={frag.desc || frag.text || ''}
-            title={frag.desc || frag.text || ''}
-            className="inline-block h-auto w-auto align-middle"
-            style={{ maxHeight: '30px', maxWidth: '30px' }}
-          />
-        )
-      }
-      if (frag.text && frag.text.startsWith('image_emoticon')) {
-        const emojiUrl = `https://tb2.bdstatic.com/tb/editor/images/client/${frag.text}.png`
-        return (
-          <img
-            src={emojiUrl}
-            alt={frag.desc || ''}
-            title={frag.desc || ''}
-            className="inline-block h-auto w-auto align-middle"
-            style={{ maxHeight: '30px', maxWidth: '30px' }}
-            onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }}
-          />
-        )
-      }
-      return <span title={frag.desc || ''}>{frag.desc || frag.text || '😊'}</span>
     }
 
-    // scrape error
-    case -1:
+    case FragType.LINK: {
+      const href = frag.raw_url || (frag.text ? safeDecode(frag.text) : '')
+      if (!href) return null
       return (
-        <div className="my-[4px] inline-block rounded border border-[#ffccc7] bg-[#fff2f0] px-[8px] py-[4px] text-[12px] text-[#cf1322]">
-          {frag.text || '[抓取错误]'}
-        </div>
+        <a href={href} className="text-[#4096ff] hover:underline" target="_blank" rel="noreferrer">
+          {frag.title || href}
+        </a>
       )
+    }
+
+    case FragType.TIEBAPLUS:
+      if (!frag.text) return null
+      return frag.url ? (
+        <a href={frag.url} className="text-[#4096ff] hover:underline" target="_blank" rel="noreferrer">
+          {frag.text}
+        </a>
+      ) : (
+        <span>{frag.text}</span>
+      )
+
+    case FragType.VIDEO: {
+      const src = archivedUrl(forumName, mediaFiles, frag.filename) ?? frag.tb_origin_src
+      const poster = archivedUrl(forumName, mediaFiles, frag.cover_filename) ?? frag.tb_origin_cover_src
+      if (!src) return <span className="text-[#888]">[视频]</span>
+      return (
+        <video
+          src={src}
+          poster={poster}
+          controls
+          preload="metadata"
+          className="my-[6px] block max-w-full rounded-[4px] bg-black"
+          style={{ maxHeight: '400px', objectFit: 'contain' }}
+        />
+      )
+    }
+
+    case FragType.VOICE: {
+      const src = archivedUrl(forumName, mediaFiles, frag.filename) ?? frag.tb_origin_src
+      if (!src) return <span className="text-[#888]">[语音 {formatDuration(frag.duration)}]</span>
+      return (
+        <span className="my-[4px] inline-flex items-center gap-[8px] align-middle">
+          <audio src={src} controls preload="none" className="h-[32px]" />
+          {frag.duration ? <span className="text-[12px] text-[#888]">{formatDuration(frag.duration)}</span> : null}
+        </span>
+      )
+    }
+
+    case FragType.SCRAPE_ERROR: {
+      const what = ERROR_LABELS[frag.error_frag_name || ''] || '内容'
+      return (
+        <span className="my-[4px] inline-block rounded border border-[#ffccc7] bg-[#fff2f0] px-[8px] py-[2px] text-[12px] text-[#cf1322]">
+          [{what}抓取失败]
+        </span>
+      )
+    }
 
     default:
       return frag.text ? <span>{frag.text}</span> : null

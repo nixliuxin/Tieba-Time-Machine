@@ -342,6 +342,44 @@ def _forum_name_from_files(thread_folder: str, tid: int) -> str:
     return ""
 
 
+def load_refresh_tids(source_forum_dir: str) -> set:
+    """Archived threads to merge again: re-downloaded because they got new replies.
+
+    Written as _refresh_tids.json by whoever re-downloads them (the desktop app's
+    update job). Their posts are merged with INSERT OR IGNORE, so existing floors
+    stay as they are and only new floors and 楼中楼 replies are added.
+    """
+    path = os.path.join(source_forum_dir, "_refresh_tids.json")
+    if not os.path.exists(path):
+        return set()
+    with open(path, "r", encoding="utf-8") as f:
+        return {int(t) for t in json.load(f)}
+
+
+def reopen_refreshed_threads(conn: sqlite3.Connection, tids: set):
+    """Forget the stored thread row (reply count, views, ...) so the fresh one is merged."""
+    for tid in tids:
+        conn.execute("DELETE FROM thread WHERE tid = ?", (tid,))
+        conn.execute("DELETE FROM scrape_info WHERE tid = ?", (tid,))
+        conn.execute("DELETE FROM merge_progress WHERE tid = ?", (tid,))
+    conn.commit()
+
+
+def record_thread_list(conn: sqlite3.Connection, source_forum_dir: str, downloaded: set):
+    """Remember the thread list's reply count / last reply time for downloaded threads."""
+    tids_file = os.path.join(source_forum_dir, "_all_tids.json")
+    if not os.path.exists(tids_file) or not downloaded:
+        return
+    with open(tids_file, "r", encoding="utf-8") as f:
+        items = json.load(f)
+    now = int(time.time())
+    rows = [(item["tid"], int(item.get("reply_num") or 0), int(item.get("last_time") or 0), now)
+            for item in items if isinstance(item, dict) and item.get("tid") in downloaded]
+    conn.executemany(
+        "INSERT OR REPLACE INTO thread_list (tid, reply_num, last_time, seen_at) VALUES (?, ?, ?, ?)", rows)
+    conn.commit()
+
+
 def merge_stub_threads(conn: sqlite3.Connection, source_forum_dir: str, forum_name: str, merged_tids: set):
     """Merge deleted/failed threads from _all_tids.json + _progress.json as stub records."""
     tids_file = os.path.join(source_forum_dir, "_all_tids.json")
@@ -501,6 +539,12 @@ def merge_one_forum(source_forum_dir: str, forum_dir_name: str, output_dir: str)
     threads = find_thread_dirs(source_forum_dir)
     print(f"  Found {len(threads)} thread folders")
 
+    refresh = load_refresh_tids(source_forum_dir) & {tid for _, _, tid, _ in threads}
+    if refresh:
+        reopen_refreshed_threads(conn, refresh)
+        merged_tids -= refresh
+        print(f"  Refreshing {len(refresh)} archived thread(s) with new replies")
+
     # ── Open data.tar + load asset index for single-pass packing ──
     index_path = os.path.join(out_forum_dir, "data_index.json")
     tar_filename = "data.tar"
@@ -520,6 +564,9 @@ def merge_one_forum(source_forum_dir: str, forum_dir_name: str, output_dir: str)
         tid_str = p.split("/")[0]
         if tid_str.isdigit():
             packed_tids.add(int(tid_str))
+    # Refreshed threads go through packing again; assets already in the tar are
+    # reused by identity, so only new images/videos are appended.
+    packed_tids -= refresh
 
     def flush_index():
         tmp = index_path + ".tmp"
@@ -617,6 +664,8 @@ def merge_one_forum(source_forum_dir: str, forum_dir_name: str, output_dir: str)
     )
     if deleted_count or failed_count:
         print(f"  Stub records: {deleted_count} deleted + {failed_count} failed threads")
+
+    record_thread_list(conn, source_forum_dir, {tid for _, _, tid, _ in threads})
 
     # Build FTS index (batched, with progress)
     total_posts = conn.execute("SELECT COUNT(*) FROM post").fetchone()[0]

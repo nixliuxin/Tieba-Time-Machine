@@ -28,6 +28,22 @@
 
 ---
 
+## 下载即用
+
+不用装 Python，也不用敲命令（目前只有 Windows 版）：
+
+1. 到 [Releases](https://github.com/nixliuxin/Tieba-Time-Machine/releases) 下载 `贴吧时光机-<版本>-windows-x64.zip`
+2. 解压到任意文件夹，双击里面的 `贴吧时光机.exe`
+3. 第一次打开时登录百度账号，也可以按页面上的说明手动粘贴 BDUSS。登录状态只保存在这台电脑上
+4. 点「新建」，输入吧名（不带「吧」字），点「开始归档」
+5. 下载完成后，在「我的存档」里点「查看」就能阅读
+
+存档默认放在「文档\贴吧时光机」，可以在设置里换位置。整个文件夹可以移动或拷到别的电脑，在设置里重新选一下位置，存档和没下完的任务都会回来。
+
+窗口需要 Microsoft Edge WebView2（Windows 10/11 一般自带），没有时会改用默认浏览器打开。程序没有数字签名，第一次运行时 Windows 可能提示「已保护你的电脑」，点「更多信息」→「仍要运行」。
+
+---
+
 ## 功能特性
 
 - **全量抓取** — 按吧/按用户批量下载，断点续传，自动限流
@@ -45,7 +61,9 @@
 
 ---
 
-## 快速开始
+## 开发者：命令行使用
+
+下面是源码和命令行的用法，适合想自己改代码或批量处理的人。
 
 ```bash
 git clone https://github.com/nixliuxin/Tieba-Time-Machine.git
@@ -62,11 +80,19 @@ cd frontend && pnpm install && cd ..
 
 ### 1. 抓取贴吧
 
+第一次抓取前，先把你自己的百度登录凭证 BDUSS 写进 `scraper/tieba_auth.json`。程序不会提示输入，缺了这个文件会直接退出：
+
+```json
+{ "BDUSS": "你的 BDUSS" }
+```
+
+BDUSS 的取法：用浏览器登录百度，按 F12 打开开发者工具，在「应用（Application）」→「Cookie」里找到 `BDUSS`，复制它的值。这个文件已被 `.gitignore` 忽略，不要发给别人。
+
 ```bash
 tieba scrape 魔兽世界 -o ./data/魔兽世界
 ```
 
-首次运行会提示输入 BDUSS（百度登录凭证）。支持断点续传，随时中断，下次自动继续。
+吧名不带「吧」字。支持断点续传，随时中断，下次自动继续。
 
 ### 2. 一键整合
 
@@ -74,14 +100,27 @@ tieba scrape 魔兽世界 -o ./data/魔兽世界
 tieba pipeline -s ./data -o ./archives
 ```
 
-自动执行：合并数据库 → 打包媒体 → 生成 PAR2。
+自动执行：合并数据库并打包媒体 → 生成 PAR2。合并成功后原始抓取文件会被删除，想保留加 `--keep-raw`；没装 par2cmdline-turbo 时最后一步会提示安装，也可以加 `--skip-par2` 跳过。
 
 ### 3. 启动阅读器
 
+先构建一次界面（需要 Node.js 和 pnpm），之后一个终端就够：
+
 ```bash
+cd frontend && pnpm install && pnpm build && cd ..
 tieba serve ./archives
-# 打开 http://localhost:8900
 ```
+
+然后用浏览器打开 http://localhost:8900 。改前端代码时可以另开一个终端运行 `cd frontend && pnpm dev`，打开 http://localhost:5173 。
+
+### 4. 桌面版（可选）
+
+```bash
+pip install -e ".[gui]"
+tieba gui
+```
+
+和下载版是同一个程序：一个窗口里完成登录、归档和阅读。登录信息存在 `%APPDATA%\贴吧时光机`，不在仓库里。打包 Windows 版：`.venv\Scripts\python packaging\build_windows.py`（步骤见脚本开头），输出在 `dist\windows\`。
 
 ---
 
@@ -90,12 +129,13 @@ tieba serve ./archives
 | 命令 | 说明 | 示例 |
 |------|------|------|
 | `tieba scrape` | 抓取整个贴吧 | `tieba scrape 魔兽世界 -o ./data/魔兽世界` |
-| `tieba scrape-user` | 抓取某用户全部帖子 | `tieba scrape-user 12345 -o ./data/user` |
-| `tieba merge` | 合并为 master.db | `tieba merge -s ./data -o ./archives` |
+| `tieba scrape-user` | 抓取某用户发过的全部帖子（用户 ID、portrait 或用户名都行） | `tieba scrape-user 12345 -o ./data/user` |
+| `tieba merge` | 合并为 master.db 并打包媒体（`--keep-raw` 保留原始文件） | `tieba merge -s ./data -o ./archives` |
 | `tieba pack` | 打包媒体为 tar | `tieba pack -s ./data -o ./archives` |
 | `tieba par2` | 生成 PAR2 校验文件 | `tieba par2 -d ./archives/forum_name` |
 | `tieba pipeline` | 一键全流程 | `tieba pipeline -s ./data -o ./archives` |
-| `tieba serve` | 启动本地阅读器 | `tieba serve ./archives --port 8900` |
+| `tieba serve` | 启动阅读器（构建过前端时同时提供页面） | `tieba serve ./archives --port 8900` |
+| `tieba gui` | 打开桌面版窗口 | `tieba gui` |
 
 所有命令支持 `--help` 查看详细参数。
 
@@ -106,16 +146,16 @@ tieba serve ./archives
 每个贴吧归档后产出独立目录：
 
 ```
-archives/<forum_name>/
+archives/Ba_<吧名>_<YYMMDD>/
 ├── master.db          SQLite 数据库（帖子/用户/FTS5 全文索引）
-├── media.tar          媒体打包（不压缩，支持随机访问）
-├── media_index.json   tar 内文件偏移索引
-└── media.tar.par2     PAR2 奇偶校验文件
+├── data.tar           图片、视频、语音、头像打包（不压缩，支持随机访问）
+├── data_index.json    tar 内文件偏移索引
+└── data.tar.par2      PAR2 奇偶校验文件（另有 data.tar.vol*.par2）
 ```
 
-- 每个贴吧完全独立，可单独拷贝、分发
+- 每个贴吧完全独立，可单独拷贝、分发；按用户抓取的归档目录名是 `User_<用户>_<YYMMDD>`
 - master.db 包含完整的帖子文本和用户信息
-- media.tar 通过 index 支持按需读取，无需解包
+- data.tar 通过 index 支持按需读取，无需解包
 
 ---
 
@@ -130,10 +170,12 @@ Tieba-Time-Machine/
 │   └── src/                    核心模块
 ├── tools/                      离线 ETL
 │   ├── merge_archive.py        合并 -> master.db
-│   ├── pack_media.py           打包 -> media.tar
+│   ├── pack_media.py           单独打包媒体 -> data.tar
 │   └── par2_protect.py         校验 -> *.par2
 ├── server/                     FastAPI 阅读器后端
 ├── frontend/                   React 阅读器前端
+├── tieba_time_machine/gui.py   桌面版（窗口、任务、设置）
+├── packaging/                  Windows 打包脚本
 └── docs/                       技术文档
 ```
 
@@ -158,7 +200,7 @@ Tieba-Time-Machine/
 ### 安全
 
 - 本工具在本地运行，**不会将任何数据上传到外部服务器**
-- BDUSS 凭证仅保存在本地 `tieba_auth.json` 中，不会被收集或传输
+- BDUSS 凭证仅保存在本地 `tieba_auth.json` 中（桌面版在 `%APPDATA%\贴吧时光机`），不会被收集或传输
 - 建议用户定期更换 BDUSS，使用完毕后删除本地凭证文件
 - 本工具不包含任何遥测、分析或数据回传功能
 

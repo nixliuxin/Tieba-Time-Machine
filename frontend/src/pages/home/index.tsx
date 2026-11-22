@@ -3,6 +3,8 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { getForums, getStats, getSources, addSource, removeSource, encodeForumKey } from '@/lib/api'
 import type { Forum, Stats, SourcesResponse } from '@/lib/api'
+import { useAppStatus } from '@/components/tieba/app-shell'
+import AppHome from '@/pages/app/home'
 
 export default function Home() {
   const { data: forums, isLoading: forumsLoading } = useQuery({
@@ -18,14 +20,21 @@ export default function Home() {
     queryFn: getSources,
   })
 
+  // Inside the desktop app (tieba gui) the home screen is the archive library.
+  const { data: app, isLoading: appLoading } = useAppStatus()
+
   const hasForums = forums && forums.length > 0
 
-  if (forumsLoading) {
+  if (forumsLoading || appLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F6F6F8]">
         <div className="text-[#9499A0]">加载中...</div>
       </div>
     )
+  }
+
+  if (app) {
+    return <AppHome app={app} forums={forums ?? []} />
   }
 
   if (!hasForums) {

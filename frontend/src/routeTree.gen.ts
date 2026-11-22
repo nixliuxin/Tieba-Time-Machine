@@ -9,14 +9,38 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as TaskRouteImport } from './routes/task'
+import { Route as SetupRouteImport } from './routes/setup'
+import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SearchRouteImport } from './routes/search'
+import { Route as NewRouteImport } from './routes/new'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ThreadsTidRouteImport } from './routes/threads/$tid'
 import { Route as ForumsForumKeyRouteImport } from './routes/forums/$forumKey'
 
+const TaskRoute = TaskRouteImport.update({
+  id: '/task',
+  path: '/task',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SearchRoute = SearchRouteImport.update({
   id: '/search',
   path: '/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NewRoute = NewRouteImport.update({
+  id: '/new',
+  path: '/new',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IndexRoute = IndexRouteImport.update({
@@ -37,45 +61,114 @@ const ForumsForumKeyRoute = ForumsForumKeyRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/new': typeof NewRoute
   '/search': typeof SearchRoute
+  '/settings': typeof SettingsRoute
+  '/setup': typeof SetupRoute
+  '/task': typeof TaskRoute
   '/forums/$forumKey': typeof ForumsForumKeyRoute
   '/threads/$tid': typeof ThreadsTidRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/new': typeof NewRoute
   '/search': typeof SearchRoute
+  '/settings': typeof SettingsRoute
+  '/setup': typeof SetupRoute
+  '/task': typeof TaskRoute
   '/forums/$forumKey': typeof ForumsForumKeyRoute
   '/threads/$tid': typeof ThreadsTidRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/new': typeof NewRoute
   '/search': typeof SearchRoute
+  '/settings': typeof SettingsRoute
+  '/setup': typeof SetupRoute
+  '/task': typeof TaskRoute
   '/forums/$forumKey': typeof ForumsForumKeyRoute
   '/threads/$tid': typeof ThreadsTidRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/search' | '/forums/$forumKey' | '/threads/$tid'
+  fullPaths:
+    | '/'
+    | '/new'
+    | '/search'
+    | '/settings'
+    | '/setup'
+    | '/task'
+    | '/forums/$forumKey'
+    | '/threads/$tid'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/search' | '/forums/$forumKey' | '/threads/$tid'
-  id: '__root__' | '/' | '/search' | '/forums/$forumKey' | '/threads/$tid'
+  to:
+    | '/'
+    | '/new'
+    | '/search'
+    | '/settings'
+    | '/setup'
+    | '/task'
+    | '/forums/$forumKey'
+    | '/threads/$tid'
+  id:
+    | '__root__'
+    | '/'
+    | '/new'
+    | '/search'
+    | '/settings'
+    | '/setup'
+    | '/task'
+    | '/forums/$forumKey'
+    | '/threads/$tid'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  NewRoute: typeof NewRoute
   SearchRoute: typeof SearchRoute
+  SettingsRoute: typeof SettingsRoute
+  SetupRoute: typeof SetupRoute
+  TaskRoute: typeof TaskRoute
   ForumsForumKeyRoute: typeof ForumsForumKeyRoute
   ThreadsTidRoute: typeof ThreadsTidRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/task': {
+      id: '/task'
+      path: '/task'
+      fullPath: '/task'
+      preLoaderRoute: typeof TaskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/search': {
       id: '/search'
       path: '/search'
       fullPath: '/search'
       preLoaderRoute: typeof SearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/new': {
+      id: '/new'
+      path: '/new'
+      fullPath: '/new'
+      preLoaderRoute: typeof NewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/': {
@@ -104,7 +197,11 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  NewRoute: NewRoute,
   SearchRoute: SearchRoute,
+  SettingsRoute: SettingsRoute,
+  SetupRoute: SetupRoute,
+  TaskRoute: TaskRoute,
   ForumsForumKeyRoute: ForumsForumKeyRoute,
   ThreadsTidRoute: ThreadsTidRoute,
 }

@@ -2,10 +2,14 @@
 Back up all content (threads + reply-related threads) for a given user across all forums.
 
 Usage:
+  python -u backup_user.py <output_dir> --user <USER_ID | PORTRAIT | USERNAME>
   python -u backup_user.py <output_dir> --uid <UID> --portrait <PORTRAIT>
 
-Example:
+Examples:
+  python -u backup_user.py ./output/my_user --user 12345678
   python -u backup_user.py ./output/my_user --uid 12345678 --portrait "tb.1.xxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+--user is looked up once (via the Tieba API) to fill in --uid and --portrait.
 
 BDUSS is read from tieba_auth.json (same as backup_forum.py).
 On the first run, all tids are collected via the API and cached to _all_tids.json.
@@ -43,6 +47,18 @@ from backup_lib import (
     read_bduss,
     verify_bduss,
 )
+
+
+async def resolve_user(bduss: str, user: str) -> tuple[int, str]:
+    """Look up a user by user ID, portrait or username; return (uid, portrait)."""
+    key: str | int = int(user) if user.isdigit() else user
+    async with tb.Client(bduss) as client:
+        info = await client.get_user_info(key)
+    if not info or not info.user_id or not info.portrait:
+        log(f"[ERROR] User not found: {user}")
+        sys.exit(1)
+    log(f"[OK] User: {info.user_name or info.nick_name or user} (uid={info.user_id})")
+    return info.user_id, info.portrait
 
 
 async def collect_user_tids(bduss: str, uid: int, portrait: str) -> dict:
@@ -130,16 +146,19 @@ async def main_async(args):
     os.makedirs(output_dir, exist_ok=True)
     setup_logging(output_dir, prefix="user")
 
-    _save_user_meta(output_dir, args.uid, args.portrait)
-
     bduss = read_bduss()
     init_archiver(output_dir, bduss=bduss)
     await verify_bduss()
 
     tids = load_tids_from_cache(output_dir)
+    if tids is None and args.user and (not args.uid or not args.portrait):
+        args.uid, args.portrait = await resolve_user(bduss, args.user)
+
+    _save_user_meta(output_dir, args.uid, args.portrait)
+
     if tids is None:
         if not args.uid or not args.portrait:
-            log("[ERROR] First run requires --uid and --portrait to collect tids")
+            log("[ERROR] First run requires --user, or both --uid and --portrait, to collect tids")
             sys.exit(1)
         result = await collect_user_tids(bduss, args.uid, args.portrait)
         save_tids_cache(output_dir, result["all_tids"], {
@@ -157,22 +176,23 @@ async def main_async(args):
         release_lock(lock_file)
 
 
-def _default_output_dir(uid: int | None) -> str:
-    """Generate default output dir: User_<uid>_<YYMMDD>."""
-    tag = str(uid) if uid else "unknown"
+def _default_output_dir(uid: int | None, user: str | None = None) -> str:
+    """Generate default output dir: User_<uid or user>_<YYMMDD>."""
+    tag = str(uid) if uid else (user or "unknown")
     return f"User_{tag}_{time.strftime('%y%m%d')}"
 
 
 def main():
     parser = argparse.ArgumentParser(description="Back up all content for a user across all forums")
     parser.add_argument("output_dir", nargs="?", default=None, help="Output directory (default: User_<uid>_<YYMMDD>)")
-    parser.add_argument("--uid", type=int, help="User UID (required on first run to collect tids)")
-    parser.add_argument("--portrait", help="User portrait (required on first run to collect tids)")
+    parser.add_argument("--user", help="User ID, portrait or username; looked up to fill --uid and --portrait")
+    parser.add_argument("--uid", type=int, help="User UID (needed on the first run unless --user is given)")
+    parser.add_argument("--portrait", help="User portrait (needed on the first run unless --user is given)")
     parser.add_argument("--concurrency", type=int, default=10, help="Max concurrency (default 10, adaptive throttling)")
     args = parser.parse_args()
 
     if args.output_dir is None:
-        args.output_dir = _default_output_dir(args.uid)
+        args.output_dir = _default_output_dir(args.uid, args.user)
     asyncio.run(main_async(args))
 
 

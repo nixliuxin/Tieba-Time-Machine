@@ -2,11 +2,13 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useSearch } from '@tanstack/react-router'
 import { getThreads, getForums, decodeForumKey, encodeForumKey } from '@/lib/api'
 import { TiebaForumLink, TiebaPostLink } from '@/components/tieba/external-link'
+import { useHomeLabel } from '@/components/tieba/app-shell'
 
 export default function ForumPage() {
   const { forumKey: encodedKey } = useParams({ strict: false }) as { forumKey: string }
   const searchParams = useSearch({ strict: false }) as { page?: string; sort?: string; order?: string }
 
+  const homeLabel = useHomeLabel()
   const forumKey = decodeForumKey(encodedKey)
   const page = Number(searchParams.page) || 1
   const sort = searchParams.sort || 'create_time'
@@ -33,7 +35,7 @@ export default function ForumPage() {
       <header className="sticky top-0 z-20 border-b border-[#ddd] bg-white">
         <div className="mx-auto flex max-w-[1140px] items-center gap-[14px] px-[24px] py-[10px]">
           <Link to="/" className="text-[13px] font-medium text-[#4096ff] hover:underline">
-            ← 首页
+            {homeLabel === '我的存档' ? '← 返回我的存档' : '← 首页'}
           </Link>
           <div className="h-[16px] w-[1px] bg-[#ddd]" />
           <div className="flex items-center gap-[8px]">

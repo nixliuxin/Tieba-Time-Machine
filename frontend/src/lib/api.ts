@@ -1,4 +1,13 @@
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8900'
+declare global {
+  interface Window {
+    // Set by the backend when it serves these pages itself (tieba serve / tieba gui).
+    __TIEBA_SAME_ORIGIN__?: boolean
+  }
+}
+
+export const API_BASE = window.__TIEBA_SAME_ORIGIN__
+  ? window.location.origin
+  : import.meta.env.VITE_API_BASE || 'http://localhost:8900'
 
 async function fetchApi<T>(path: string, params?: Record<string, string | number>): Promise<T> {
   const url = new URL(`${API_BASE}${path}`)
@@ -27,6 +36,13 @@ export interface Forum {
   slogan: string
   archived_threads: number
   media_files: number
+  // Archive summary (newer servers)
+  archived_posts?: number
+  earliest_time?: number | null
+  latest_time?: number | null
+  size_bytes?: number
+  archive_dir?: string
+  updated_at?: number
 }
 
 /**
@@ -52,7 +68,12 @@ export interface ThreadItem {
   last_time: number
   status: number
   author_name?: string
+  // Search results only: the matching post
   snippet?: string
+  post_id?: number
+  floor?: number
+  post_time?: number
+  forum_key?: string
 }
 
 export interface ThreadList {

@@ -4,11 +4,21 @@ TiebaReader backend - FastAPI local reader server.
 Start:
     cd server
     uvicorn main:app --reload --port 8900
+
+When the built frontend (frontend/dist, or $TIEBA_FRONTEND_DIR) exists, it is
+served at / as well, so one process gives both the API and the reader pages.
+
+With TIEBA_APP_MODE=1 (set by `tieba gui`) the desktop-app endpoints under
+/api/app are mounted, archives come from the app's settings instead of
+sources.json, and cross-origin access is switched off.
 """
 
+import html
 import json
 import os
+import re
 import sqlite3
+import sys
 import tarfile
 from contextlib import contextmanager
 from io import BytesIO
@@ -17,27 +27,42 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="TiebaReader", version="1.0.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 SERVER_DIR = Path(__file__).parent
-SOURCES_FILE = SERVER_DIR / "sources.json"
+SOURCES_FILE = Path(os.environ.get("TIEBA_SOURCES_FILE") or SERVER_DIR / "sources.json")
+FRONTEND_DIR = Path(os.environ.get("TIEBA_FRONTEND_DIR") or SERVER_DIR.parent / "frontend" / "dist")
+APP_MODE = os.environ.get("TIEBA_APP_MODE") == "1"
+
+if APP_MODE:
+    # The app's own pages are same-origin; refuse other hosts (DNS rebinding)
+    # and grant no CORS, so other websites cannot use this local server.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    if str(SERVER_DIR.parent) not in sys.path:
+        sys.path.insert(0, str(SERVER_DIR.parent))
+    from tieba_time_machine import app_api
+    app.include_router(app_api.router)
+else:
+    app_api = None
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 _sources: list[str] = []
 _forums: dict = {}
 
 
 def _load_sources() -> list[str]:
-    """Load saved source paths from sources.json."""
+    """Load saved source paths from sources.json (app mode: the app's archive folders)."""
+    if app_api is not None:
+        return app_api.archive_sources()
     if SOURCES_FILE.exists():
         try:
             data = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
@@ -51,7 +76,17 @@ def _load_sources() -> list[str]:
 
 def _save_sources():
     """Persist current source list to sources.json."""
+    if app_api is not None:
+        app_api.save_extra_sources(_sources)
+        return
     SOURCES_FILE.write_text(json.dumps(_sources, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def reload_sources():
+    """Re-read the source list and rescan it (after a new archive or a settings change)."""
+    global _sources
+    _sources = _load_sources()
+    discover_forums()
 
 
 _collections: dict = {}  # collection_name -> {source_path, forums: [keys into _forums]}
@@ -223,9 +258,11 @@ def get_db(forum: str = None):
 
 @app.on_event("startup")
 def startup():
-    global _sources
-    _sources = _load_sources()
-    discover_forums()
+    reload_sources()
+
+
+if app_api is not None:
+    app_api.bind(reload_sources)
 
 
 # --- Source Management ---
@@ -273,6 +310,8 @@ def add_source(req: SourceRequest):
 def remove_source(req: SourceRequest):
     """Remove an archive source directory."""
     path = os.path.abspath(req.path.strip())
+    if app_api is not None and app_api.is_archives_dir(path):
+        raise HTTPException(400, "The app's archive folder is changed in settings, not removed")
     _sources[:] = [s for s in _sources if os.path.abspath(s) != path]
     _save_sources()
     discover_forums()
@@ -280,6 +319,39 @@ def remove_source(req: SourceRequest):
 
 
 # --- API Routes ---
+
+
+_archive_summary_cache: dict = {}
+
+
+def _archive_summary(conn: sqlite3.Connection, db_path: str) -> dict:
+    """Post count and time range of an archive; cached until master.db changes."""
+    try:
+        stamp = os.path.getmtime(db_path)
+    except OSError:
+        stamp = None
+    cached = _archive_summary_cache.get(db_path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    span = conn.execute("SELECT MIN(create_time), MAX(create_time) FROM thread WHERE create_time > 0").fetchone()
+    summary = {
+        "archived_posts": conn.execute("SELECT COUNT(*) FROM post").fetchone()[0],
+        "earliest_time": span[0],
+        "latest_time": span[1],
+    }
+    _archive_summary_cache[db_path] = (stamp, summary)
+    return summary
+
+
+def _archive_size(forum_dir: str) -> int:
+    total = 0
+    try:
+        for entry in os.scandir(forum_dir):
+            if entry.is_file():
+                total += entry.stat().st_size
+    except OSError:
+        pass
+    return total
 
 
 @app.get("/api/forums")
@@ -294,10 +366,16 @@ def list_forums():
                    FROM forum f LIMIT 1"""
             ).fetchone()
             thread_count = conn.execute("SELECT COUNT(*) FROM thread").fetchone()[0]
+            summary = _archive_summary(conn, info["db_path"])
             conn.close()
+            archive_dir = os.path.dirname(info["db_path"])
 
             db_forum_name = row["forum_name"] if row and row["forum_name"] else info.get("display_name", forum_key)
             results.append({
+                **summary,
+                "archive_dir": archive_dir,
+                "size_bytes": _archive_size(archive_dir),
+                "updated_at": os.path.getmtime(info["db_path"]),
                 "forum_id": row["forum_id"] if row else 0,
                 "forum_key": forum_key,
                 "forum_name": db_forum_name,
@@ -370,6 +448,121 @@ def get_stats():
     }
 
 
+# --- Search ---
+
+# Content fragment types written by the scraper (scraper/src/pojo/content_frag.py).
+_FRAG_TEXT, _FRAG_EMOJI, _FRAG_AT, _FRAG_LINK, _FRAG_TIEBAPLUS = 1, 2, 4, 5, 6
+_SNIPPET_BEFORE = 30
+_SNIPPET_LEN = 100
+_FTS_OPERATORS = {"AND", "OR", "NOT", "NEAR"}
+
+
+def _plain_text(contents: str) -> str:
+    """Readable text of a post's JSON contents: text, @mentions, link titles, emoji labels."""
+    try:
+        frags = json.loads(contents)
+    except (TypeError, ValueError):
+        return contents or ""
+    if not isinstance(frags, list):
+        return str(frags)
+    parts = []
+    for frag in frags:
+        if not isinstance(frag, dict):
+            continue
+        kind = frag.get("type")
+        if kind in (_FRAG_TEXT, _FRAG_AT, _FRAG_TIEBAPLUS):
+            parts.append(frag.get("text") or "")
+        elif kind == _FRAG_LINK:
+            parts.append(frag.get("title") or frag.get("raw_url") or "")
+        elif kind == _FRAG_EMOJI and frag.get("desc"):
+            parts.append(f"[{frag['desc']}]")
+    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+
+def _query_terms(q: str) -> list[str]:
+    """Plain search terms from an FTS query, for highlighting."""
+    words = re.split(r"\s+", re.sub(r'["*()^:]', " ", q))
+    return [w for w in words if w and w not in _FTS_OPERATORS]
+
+
+def _make_snippet(text: str, terms: list[str]) -> str:
+    """HTML-escaped excerpt around the first hit, with every term wrapped in <mark>."""
+    lower = text.lower()
+    hits = [i for i in (lower.find(t.lower()) for t in terms) if i >= 0]
+    start = max(0, min(hits) - _SNIPPET_BEFORE) if hits else 0
+    end = min(len(text), start + _SNIPPET_LEN)
+    excerpt = html.escape(text[start:end])
+    if terms:
+        pattern = "|".join(re.escape(html.escape(t)) for t in sorted(terms, key=len, reverse=True))
+        excerpt = re.sub(pattern, lambda m: f"<mark>{m.group(0)}</mark>", excerpt, flags=re.IGNORECASE)
+    return ("..." if start > 0 else "") + excerpt + ("..." if end < len(text) else "")
+
+
+def _fts(conn: sqlite3.Connection, sql: str, q: str, *params):
+    """Run an FTS query; if the text is not valid FTS syntax, retry it as one quoted phrase."""
+    try:
+        return conn.execute(sql, (q, *params)).fetchall()
+    except sqlite3.OperationalError:
+        phrase = '"' + q.replace('"', '""') + '"'
+        return conn.execute(sql, (phrase, *params)).fetchall()
+
+
+_SEARCH_SQL = """SELECT pf.tid, pf.post_id, pf.floor, pf.contents AS post_contents,
+                        p.create_time AS post_time,
+                        t.title, t.forum_name, t.view_num, t.reply_num, t.agree,
+                        t.create_time, t.status
+                 FROM post_fts pf
+                 JOIN thread t ON t.tid = pf.tid
+                 LEFT JOIN post p ON p.id = pf.post_id
+                 WHERE pf.contents MATCH ?
+                 ORDER BY rank
+                 LIMIT ? OFFSET ?"""
+
+
+def _search_posts(q: str, forum: Optional[str], page: int, page_size: int) -> dict:
+    """Full-text search over posts.
+
+    Without a forum, every loaded forum is searched, one after another, so results
+    are paged across forums in load order (relevance-ordered within each forum).
+    """
+    if forum:
+        info = _resolve_forum(forum)
+        if not info:
+            raise HTTPException(404, f"Forum '{forum}' not found")
+        targets = [info]
+    else:
+        targets = list(_forums.values())
+    if not targets:
+        raise HTTPException(500, "No forum databases loaded")
+
+    terms = _query_terms(q)
+    total = 0
+    items = []
+    skip = (page - 1) * page_size
+    for info in targets:
+        conn = sqlite3.connect(info["db_path"], check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            count = _fts(conn, "SELECT COUNT(*) FROM post_fts WHERE contents MATCH ?", q)[0][0]
+            total += count
+            want = page_size - len(items)
+            if want <= 0 or skip >= count:
+                skip = max(0, skip - count)
+                continue
+            for row in _fts(conn, _SEARCH_SQL, q, want, skip):
+                item = dict(row)
+                item["snippet"] = _make_snippet(_plain_text(item.pop("post_contents")), terms)
+                item["forum_key"] = info.get("forum_key") or info.get("display_name")
+                items.append(item)
+            skip = 0
+        except sqlite3.Error as exc:
+            print(f"Search failed in {info.get('db_path')}: {exc}")
+        finally:
+            conn.close()
+
+    return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+
 @app.get("/api/threads")
 def list_threads(
     forum: Optional[str] = None,
@@ -379,39 +572,23 @@ def list_threads(
     sort: str = Query("create_time", pattern="^(create_time|reply_num|view_num|agree)$"),
     order: str = Query("desc", pattern="^(asc|desc)$"),
 ):
+    if q and q.strip():
+        return _search_posts(q.strip(), forum, page, page_size)
+
     offset = (page - 1) * page_size
 
     with get_db(forum) as db:
-        if q:
-            count_row = db.execute(
-                "SELECT COUNT(*) FROM post_fts WHERE contents MATCH ?",
-                (q,),
-            ).fetchone()
-            total = count_row[0]
+        count_row = db.execute("SELECT COUNT(*) FROM thread").fetchone()
+        total = count_row[0]
 
-            rows = db.execute(
-                """SELECT DISTINCT pf.tid, t.title, t.forum_name, t.view_num, t.reply_num,
-                          t.agree, t.create_time, t.status,
-                          snippet(post_fts, 3, '<mark>', '</mark>', '...', 32) as snippet
-                   FROM post_fts pf
-                   JOIN thread t ON t.tid = pf.tid
-                   WHERE pf.contents MATCH ?
-                   ORDER BY rank
-                   LIMIT ? OFFSET ?""",
-                (q, page_size, offset),
-            ).fetchall()
-        else:
-            count_row = db.execute("SELECT COUNT(*) FROM thread").fetchone()
-            total = count_row[0]
-
-            rows = db.execute(
-                f"""SELECT tid, title, forum_name, view_num, reply_num,
-                           agree, create_time, status
-                    FROM thread
-                    ORDER BY {sort} {order}
-                    LIMIT ? OFFSET ?""",
-                [page_size, offset],
-            ).fetchall()
+        rows = db.execute(
+            f"""SELECT tid, title, forum_name, view_num, reply_num,
+                       agree, create_time, status
+                FROM thread
+                ORDER BY {sort} {order}
+                LIMIT ? OFFSET ?""",
+            [page_size, offset],
+        ).fetchall()
 
         return {
             "total": total,
@@ -626,3 +803,29 @@ def get_thread_timeline(tid: int, forum: Optional[str] = None):
             (tid,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# --- Built frontend (single-process reader) ---
+
+_INDEX_INJECT = "<script>window.__TIEBA_SAME_ORIGIN__=true</script>"
+
+
+def _frontend_index() -> str:
+    page = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    return page.replace("</head>", _INDEX_INJECT + "</head>", 1)
+
+
+if (FRONTEND_DIR / "index.html").is_file():
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def frontend(full_path: str):
+        """Serve the built reader; unknown paths fall back to index.html (client-side routes)."""
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(404, "Not found")
+        root = FRONTEND_DIR.resolve()
+        if full_path:
+            candidate = (root / full_path).resolve()
+            if candidate.is_file() and root in candidate.parents:
+                headers = {"Cache-Control": "public, max-age=31536000, immutable"}                     if full_path.startswith("assets/") else None
+                return FileResponse(candidate, headers=headers)
+        return HTMLResponse(_frontend_index(), headers={"Cache-Control": "no-cache"})

@@ -122,8 +122,20 @@ def release_lock(lock_file: str):
 
 
 # ── Read BDUSS ────────────────────────────────────────────────
-def read_bduss() -> str:
-    auth_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tieba_auth.json")
+# Where tieba_auth.json lives. CLI users keep it next to this file; the desktop
+# app stores it in the per-user app data folder and points here via this env var.
+AUTH_FILE_ENV = "TIEBA_AUTH_FILE"
+
+
+def auth_file_path(auth_path: str | None = None) -> str:
+    """Resolve tieba_auth.json: explicit argument, then $TIEBA_AUTH_FILE, then scraper/."""
+    return (auth_path
+            or os.environ.get(AUTH_FILE_ENV)
+            or os.path.join(os.path.dirname(os.path.abspath(__file__)), "tieba_auth.json"))
+
+
+def read_bduss(auth_path: str | None = None) -> str:
+    auth_path = auth_file_path(auth_path)
     if not os.path.exists(auth_path):
         log(f"[ERROR] {auth_path} not found")
         log("Please create tieba_auth.json with content: {\"BDUSS\": \"your_BDUSS\"}")
@@ -132,9 +144,30 @@ def read_bduss() -> str:
         data = orjson.loads(f.read())
     bduss = data.get("BDUSS", "")
     if not bduss:
-        log("[ERROR] BDUSS is empty in tieba_auth.json")
+        log(f"[ERROR] BDUSS is empty in {auth_path}")
         sys.exit(1)
     return bduss
+
+
+def write_json_atomic(path: str, data, **dump_kwargs):
+    """Write JSON through a temp file and an atomic rename.
+
+    A stop or crash in the middle of a plain write leaves a truncated file that
+    breaks the next resume; a rename is all-or-nothing. On Windows the rename can
+    briefly fail while another process (antivirus, indexer) holds the target, so
+    it is retried a few times before giving up.
+    """
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, **dump_kwargs)
+    for attempt in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.2)
 
 
 # ── Monkey-patch: idempotent folder names (no timestamp) ─────
@@ -161,7 +194,7 @@ def init_archiver(output_dir: str, bduss: str | None = None):
     if bduss:
         TiebaAuth.from_dict({"BDUSS": bduss})
     else:
-        auth_path = os.path.join(os.path.dirname(__file__), "tieba_auth.json")
+        auth_path = auth_file_path()
         if not os.path.exists(auth_path):
             log(f"[ERROR] {auth_path} not found and no BDUSS provided")
             sys.exit(1)
@@ -177,19 +210,63 @@ def init_archiver(output_dir: str, bduss: str | None = None):
     log(f"[OK] Initialization complete, output dir: {output_dir}")
 
 
-async def verify_bduss():
-    """Quick BDUSS validity check — fetch a known forum. Exit if invalid."""
+def _is_rate_limited(err) -> bool:
+    text = str(err)
+    return "429" in text or "Too Many Requests" in text
+
+
+async def check_bduss(bduss: str) -> dict:
+    """Check that a BDUSS really logs in.
+
+    Returns {"status": ..., "user": ..., "detail": ...} where status is one of
+    "ok", "invalid" (Baidu rejected the login), "rate_limited" or "network"
+    (Baidu could not be asked). Network trouble is kept apart from a rejected
+    login so callers never tell a user to log in again over a flaky connection.
+    """
     import aiotieba as tb
-    log("[CHECK] Verifying BDUSS ...")
+    from aiotieba.enums import ReqUInfo
+    from aiotieba.exception import TiebaServerError
+
+    if not bduss:
+        return {"status": "invalid", "user": "", "detail": "empty BDUSS"}
     try:
-        async with tb.Client(TiebaAuth.BDUSS) as client:
+        async with tb.Client(bduss) as client:
+            me = await client.get_self_info(ReqUInfo.BASIC)
+            err = getattr(me, "err", None)
+            if not me.user_id:
+                if err is None or isinstance(err, TiebaServerError):
+                    return {"status": "invalid", "user": "", "detail": str(err or "no user returned")}
+                status = "rate_limited" if _is_rate_limited(err) else "network"
+                return {"status": status, "user": "", "detail": str(err)}
+            # Same reachability probe the scraper always used: a known forum.
             forum = await client.get_forum("贴吧")
-            if forum and forum.fid != 0:
-                log(f"[OK] BDUSS valid (test forum fid={forum.fid})")
-                return
+            if not forum or forum.fid == 0:
+                ferr = getattr(forum, "err", None)
+                status = "rate_limited" if _is_rate_limited(ferr) else "network"
+                return {"status": status, "user": "", "detail": f"test forum lookup failed: {ferr}"}
+            name = me.user_name or getattr(me, "nick_name", "") or str(me.user_id)
+            return {"status": "ok", "user": name, "detail": f"test forum fid={forum.fid}"}
     except Exception as e:
-        log(f"[ERROR] BDUSS check failed: {e}")
-    log("[ERROR] BDUSS is invalid or expired. Please update tieba_auth.json")
+        status = "rate_limited" if _is_rate_limited(e) else "network"
+        return {"status": status, "user": "", "detail": f"{type(e).__name__}: {e}"}
+
+
+async def verify_bduss():
+    """Quick BDUSS validity check before a batch run. Exit if it cannot log in."""
+    log("[CHECK] Verifying BDUSS ...")
+    result = await check_bduss(TiebaAuth.BDUSS)
+    if result["status"] == "ok":
+        log(f"[OK] BDUSS valid ({result['detail']})")
+        return
+    if result["status"] == "network":
+        log(f"[ERROR] Network error while verifying BDUSS: {result['detail']}")
+        log("[ERROR] Could not reach Tieba. Check the network connection and try again")
+    elif result["status"] == "rate_limited":
+        log(f"[ERROR] Rate limited (429) while verifying BDUSS: {result['detail']}")
+        log("[ERROR] Tieba is limiting requests right now. Wait a while and try again")
+    else:
+        log(f"[ERROR] BDUSS check failed: {result['detail']}")
+        log(f"[ERROR] BDUSS is invalid or expired. Please update {auth_file_path()}")
     sys.exit(1)
 
 
@@ -205,8 +282,7 @@ def _load_done_tids(output_dir: str) -> set[int]:
 
 def _save_done_tids(output_dir: str, done_set: set[int]):
     done_file = os.path.join(output_dir, "_done_tids.json")
-    with open(done_file, "w", encoding="utf-8") as f:
-        json.dump(sorted(done_set), f)
+    write_json_atomic(done_file, sorted(done_set))
 
 
 def scan_completed_tids(output_dir: str) -> set[int]:
@@ -284,15 +360,15 @@ def load_progress_sets(output_dir: str) -> tuple[set[int], dict[int, str]]:
 
 def save_progress(output_dir: str, deleted_set: set[int], failed_dict: dict[int, str], stats: dict):
     progress_file = os.path.join(output_dir, "_progress.json")
-    with open(progress_file, "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "deleted": sorted(deleted_set),
-                "failed_details": {str(k): v for k, v in sorted(failed_dict.items())},
-                "stats": stats,
-            },
-            f, ensure_ascii=False, indent=2,
-        )
+    write_json_atomic(
+        progress_file,
+        {
+            "deleted": sorted(deleted_set),
+            "failed_details": {str(k): v for k, v in sorted(failed_dict.items())},
+            "stats": stats,
+        },
+        ensure_ascii=False, indent=2,
+    )
 
 
 # ── Load tids from _all_tids.json ─────────────────────────────
@@ -318,8 +394,7 @@ def save_tids_cache(output_dir: str, all_tids: list[int], extra: dict | None = N
     payload = {"all_tids": all_tids, "collected_at": time.strftime("%Y-%m-%d %H:%M:%S")}
     if extra:
         payload.update(extra)
-    with open(cache_file, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    write_json_atomic(cache_file, payload, ensure_ascii=False, indent=2)
 
 
 # ── Idle-timeout watchdog ─────────────────────────────────────
