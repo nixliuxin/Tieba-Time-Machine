@@ -9,19 +9,25 @@ the user's machine):
     .venv\\Scripts\\python packaging\\build_windows.py
 
 Output (gitignored):
-    dist\\windows\\贴吧时光机\\贴吧时光机.exe   (+ _internal\\)
+    dist\\windows\\贴吧时光机\\贴吧时光机.exe   (+ _internal\\, par2\\par2.exe)
     dist\\windows\\贴吧时光机-<version>-windows-x64.zip
+
+par2\\par2.exe is par2cmdline-turbo's official Windows build, downloaded once into
+build\\windows and checked against the SHA-256 published on its release page, so the
+app's PAR2 step works without the user installing anything.
 
 Options:
     --skip-frontend   reuse an existing frontend\\dist instead of running pnpm build
 """
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
 import tomllib
+import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +35,38 @@ PACKAGING = os.path.join(ROOT, "packaging")
 BUILD_DIR = os.path.join(ROOT, "build", "windows")
 DIST_DIR = os.path.join(ROOT, "dist", "windows")
 APP_NAME = "贴吧时光机"
+
+PAR2_VERSION = "1.5.0"
+PAR2_ZIP = f"par2cmdline-turbo-{PAR2_VERSION}-win-x64.zip"
+PAR2_URL = f"https://github.com/animetosho/par2cmdline-turbo/releases/download/v{PAR2_VERSION}/{PAR2_ZIP}"
+PAR2_SHA256 = "873a6f25822415f432224cc6f734407ca2732004184e002960fc68ed1e99c5d7"
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def bundle_par2(app_dir: str):
+    """Put par2.exe into <app>\\par2, where the frozen app looks for it (jobs.find_par2)."""
+    cached = os.path.join(BUILD_DIR, PAR2_ZIP)
+    if not (os.path.isfile(cached) and sha256(cached) == PAR2_SHA256):
+        print(f"$ download {PAR2_URL}", flush=True)
+        urllib.request.urlretrieve(PAR2_URL, cached + ".part")
+        os.replace(cached + ".part", cached)
+    if sha256(cached) != PAR2_SHA256:
+        sys.exit(f"[ERROR] {PAR2_ZIP} does not match its published SHA-256; refusing to bundle it")
+    dest = os.path.join(app_dir, "par2")
+    os.makedirs(dest, exist_ok=True)
+    with zipfile.ZipFile(cached) as zf:
+        names = [n for n in zf.namelist() if os.path.basename(n).lower() == "par2.exe"]
+        if not names:
+            sys.exit(f"[ERROR] par2.exe not found in {PAR2_ZIP}")
+        with zf.open(names[0]) as src, open(os.path.join(dest, "par2.exe"), "wb") as out:
+            shutil.copyfileobj(src, out)
 
 
 def run(cmd: list[str], cwd: str | None = None, env: dict | None = None):
@@ -86,6 +124,7 @@ def main():
         for dirpath, _, files in os.walk(app_dir):
             if private in files:
                 sys.exit(f"[ERROR] {private} ended up in the bundle ({dirpath}); refusing to ship it")
+    bundle_par2(app_dir)
 
     zip_path = os.path.join(DIST_DIR, f"{APP_NAME}-{version}-windows-x64.zip")
     if os.path.exists(zip_path):
