@@ -32,7 +32,7 @@
 
 不用装 Python，也不用敲命令（目前只有 Windows 版）：
 
-1. 到 [Releases](https://github.com/nixliuxin/Tieba-Time-Machine/releases) 下载 `贴吧时光机-<版本>-windows-x64.zip`
+1. 到 [Releases](https://github.com/nixliuxin/Tieba-Time-Machine/releases) 下载 `TiebaTimeMachine-<版本>-windows-x64.zip`
 2. 解压到任意文件夹，双击里面的 `贴吧时光机.exe`
 3. 第一次打开时登录百度账号，也可以按页面上的说明手动粘贴 BDUSS。登录状态只保存在这台电脑上
 4. 点「新建」，输入吧名（不带「吧」字），点「开始归档」

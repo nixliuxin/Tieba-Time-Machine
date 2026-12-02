@@ -10,7 +10,9 @@ the user's machine):
 
 Output (gitignored):
     dist\\windows\\贴吧时光机\\贴吧时光机.exe   (+ _internal\\, par2\\par2.exe)
-    dist\\windows\\贴吧时光机-<version>-windows-x64.zip
+    dist\\windows\\TiebaTimeMachine-<version>-windows-x64.zip
+    (ASCII on purpose: GitHub drops non-ASCII characters from release asset names;
+    the folder and exe inside keep the Chinese name)
 
 par2\\par2.exe is par2cmdline-turbo's official Windows build, downloaded once into
 build\\windows and checked against the SHA-256 published on its release page, so the
@@ -126,7 +128,7 @@ def main():
                 sys.exit(f"[ERROR] {private} ended up in the bundle ({dirpath}); refusing to ship it")
     bundle_par2(app_dir)
 
-    zip_path = os.path.join(DIST_DIR, f"{APP_NAME}-{version}-windows-x64.zip")
+    zip_path = os.path.join(DIST_DIR, f"TiebaTimeMachine-{version}-windows-x64.zip")
     if os.path.exists(zip_path):
         os.remove(zip_path)
     zip_folder(app_dir, zip_path)

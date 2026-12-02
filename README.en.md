@@ -32,7 +32,7 @@
 
 No Python, no commands (Windows only for now):
 
-1. Download `贴吧时光机-<version>-windows-x64.zip` from [Releases](https://github.com/nixliuxin/Tieba-Time-Machine/releases)
+1. Download `TiebaTimeMachine-<version>-windows-x64.zip` from [Releases](https://github.com/nixliuxin/Tieba-Time-Machine/releases)
 2. Unzip it anywhere and double-click `贴吧时光机.exe`
 3. On first start, log in to your Baidu account, or paste your BDUSS as the page explains. The login stays on this computer
 4. Click 新建 (New), type the forum name (without 吧), and click 开始归档 (Start)
