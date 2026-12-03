@@ -28,6 +28,16 @@
 
 ---
 
+## Video Tutorial
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1znkBzhEY8/"><img src="assets/video-tutorial-cover.jpg" alt="Video tutorial (in Chinese)" width="720"></a>
+</p>
+
+A 3-minute walkthrough, from download and login to reading your archive, in Chinese with Chinese subtitles: [watch on Bilibili](https://www.bilibili.com/video/BV1znkBzhEY8/)
+
+---
+
 ## Download and Run
 
 No Python, no commands (Windows only for now):

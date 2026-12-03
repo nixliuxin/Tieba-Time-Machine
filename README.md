@@ -28,6 +28,16 @@
 
 ---
 
+## 视频教程
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1znkBzhEY8/"><img src="assets/video-tutorial-cover.jpg" alt="视频教程：百度贴吧备份到电脑" width="720"></a>
+</p>
+
+3 分钟的手把手教程，从下载、登录到阅读存档，每一步都有演示：[在 B 站观看](https://www.bilibili.com/video/BV1znkBzhEY8/)
+
+---
+
 ## 下载即用
 
 不用装 Python，也不用敲命令（目前只有 Windows 版）：
